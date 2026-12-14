@@ -351,85 +351,58 @@ index 6120401799..226d9d0fe6 100644
  
      /**
 diff --git a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
-index 69f853fe1e..d57446dc86 100644
+index 69f853fe1e..98573299f1 100644
 --- a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
 +++ b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
-@@ -122,6 +122,42 @@ MODULE_PARM_DESC(force_frl_rate,
+@@ -122,6 +122,27 @@ MODULE_PARM_DESC(force_frl_rate,
  static int force_frl_rate = 0;
  module_param_named(force_frl_rate, force_frl_rate, int, 0444);
  
-+MODULE_PARM_DESC(frl_train_backoff_ms,
-+                  "Delay in milliseconds to wait before retrying HDMI FRL link "
-+                  "training after a failure (0 = no delay, the default). Some "
-+                  "sinks take up to a couple of seconds after retraining for "
-+                  "their SCDC to become ready; without a delay the stock retry "
-+                  "window (a few milliseconds) is far too short. The delay is "
-+                  "applied between training attempts while the display lock is "
-+                  "held, so it adds at most (attempts - 1) * delay of "
-+                  "latency to a wake.");
-+static unsigned int frl_train_backoff_ms = 0;
-+module_param_named(frl_train_backoff_ms, frl_train_backoff_ms, uint, 0444);
-+
-+MODULE_PARM_DESC(frl_train_timeout_ms,
-+                  "For an HDMI FRL sink that has trained successfully before, "
-+                  "keep retrying a failed link training every 250 ms until it "
-+                  "succeeds or this many milliseconds have passed since "
-+                  "training started, instead of a fixed number of attempts "
-+                  "(0 = disabled, the default). How long a sink needs after a "
-+                  "wake before it can be trained varies from sink to sink and "
-+                  "from wake to wake; a generous timeout costs nothing when "
-+                  "the sink is ready sooner, because retrying stops at the "
-+                  "first success. A sink that has never trained keeps the "
-+                  "stock attempts (and frl_train_backoff_ms). The retries are "
-+                  "done while the display lock is held.");
-+static unsigned int frl_train_timeout_ms = 0;
-+module_param_named(frl_train_timeout_ms, frl_train_timeout_ms, uint, 0444);
-+
-+MODULE_PARM_DESC(frl_caps_retention,
-+                  "When a fresh HDMI FRL link assessment fails (for example "
-+                  "during display sleep/wake) and the EDID is unchanged, keep "
-+                  "the last successfully assessed FRL link caps in the "
-+                  "connector mode list instead of dropping FRL-capable modes "
-+                  "(defaults to false).");
-+static bool frl_caps_retention = false;
-+module_param_named(frl_caps_retention, frl_caps_retention, bool, 0444);
++MODULE_PARM_DESC(frl_recovery_timeout_ms,
++                  "Recover HDMI FRL sinks that are slow to wake or that lose "
++                  "their FRL link, for at most this many milliseconds per "
++                  "head and modeset (0 = disabled, the default; 10000 is a "
++                  "reasonable value). When non-zero: (1) a failed FRL link "
++                  "training on a sink that has trained successfully before is "
++                  "retried every 250 ms until it succeeds or this much time "
++                  "has passed since training started (how long a sink needs "
++                  "after a wake varies, and retrying stops at the first "
++                  "success, so a generous value costs nothing when the sink "
++                  "is ready sooner); (2) if a fresh FRL link assessment fails "
++                  "and the EDID is unchanged, the last successfully assessed "
++                  "FRL caps are kept in the connector mode list instead of "
++                  "dropping FRL-only modes; (3) a sink that lost its FRL link "
++                  "while its head is active is retrained with a forced "
++                  "modeset. A sink that has never trained keeps the stock "
++                  "attempts. The retries are done while the display lock is "
++                  "held.");
++static unsigned int frl_recovery_timeout_ms = 0;
++module_param_named(frl_recovery_timeout_ms, frl_recovery_timeout_ms, uint, 0444);
 +
  MODULE_PARM_DESC(conceal_vrr_caps,
                   "Conceal all display VRR capabilities");
  static bool conceal_vrr_caps = false;
-@@ -223,6 +259,21 @@ enum NvKmsFrlRateForce nvkms_force_frl_rate(void)
+@@ -223,6 +244,11 @@ enum NvKmsFrlRateForce nvkms_force_frl_rate(void)
      return NVKMS_FRL_RATE_FORCE_NONE;
  }
  
-+NvU32 nvkms_frl_train_backoff_ms(void)
++NvU32 nvkms_frl_recovery_timeout_ms(void)
 +{
-+    return frl_train_backoff_ms;
-+}
-+
-+NvU32 nvkms_frl_train_timeout_ms(void)
-+{
-+    return frl_train_timeout_ms;
-+}
-+
-+NvBool nvkms_frl_caps_retention(void)
-+{
-+    return frl_caps_retention;
++    return frl_recovery_timeout_ms;
 +}
 +
  NvBool nvkms_conceal_vrr_caps(void)
  {
      return conceal_vrr_caps;
 diff --git a/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h b/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
-index 8097941554..2c843d417b 100644
+index 8097941554..795c559337 100644
 --- a/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
 +++ b/kernel-open/nvidia-modeset/nvidia-modeset-os-interface.h
-@@ -118,6 +118,9 @@ enum NvKmsFrlRateForce {
+@@ -118,6 +118,7 @@ enum NvKmsFrlRateForce {
  
  NvBool nvkms_test_fail_alloc_core_channel(enum NvKmsFailAllocCoreChannelMethod method);
  enum NvKmsFrlRateForce nvkms_force_frl_rate(void);
-+NvU32 nvkms_frl_train_backoff_ms(void);
-+NvU32 nvkms_frl_train_timeout_ms(void);
-+NvBool nvkms_frl_caps_retention(void);
++NvU32 nvkms_frl_recovery_timeout_ms(void);
  NvBool nvkms_conceal_vrr_caps(void);
  NvBool nvkms_enhanced_pcon_support(void);
  NvBool nvkms_output_rounding_fix(void);
@@ -594,21 +567,19 @@ index 242b3e61e9..9d1c3c0180 100644
                  kapiEvent.u.dynamicDisplayConnected.display =
                      nvDpyIdToNvU32(kmsEventParams.
 diff --git a/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h b/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
-index 8097941554..2c843d417b 100644
+index 8097941554..795c559337 100644
 --- a/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
 +++ b/src/nvidia-modeset/os-interface/include/nvidia-modeset-os-interface.h
-@@ -118,6 +118,9 @@ enum NvKmsFrlRateForce {
+@@ -118,6 +118,7 @@ enum NvKmsFrlRateForce {
  
  NvBool nvkms_test_fail_alloc_core_channel(enum NvKmsFailAllocCoreChannelMethod method);
  enum NvKmsFrlRateForce nvkms_force_frl_rate(void);
-+NvU32 nvkms_frl_train_backoff_ms(void);
-+NvU32 nvkms_frl_train_timeout_ms(void);
-+NvBool nvkms_frl_caps_retention(void);
++NvU32 nvkms_frl_recovery_timeout_ms(void);
  NvBool nvkms_conceal_vrr_caps(void);
  NvBool nvkms_enhanced_pcon_support(void);
  NvBool nvkms_output_rounding_fix(void);
 diff --git a/src/nvidia-modeset/src/nvkms-dpy.c b/src/nvidia-modeset/src/nvkms-dpy.c
-index 4e25710fc6..8acb14ed8b 100644
+index 4e25710fc6..fab9071e46 100644
 --- a/src/nvidia-modeset/src/nvkms-dpy.c
 +++ b/src/nvidia-modeset/src/nvkms-dpy.c
 @@ -882,6 +882,85 @@ DpyGetPassiveDpDongleType(const NVDpyEvoRec *pDpyEvo,
@@ -649,7 +620,7 @@ index 4e25710fc6..8acb14ed8b 100644
 +    NVDispEvoPtr pDispEvo = pDpyRec->pDispEvo;
 +    const NvU32 displayId = nvDpyIdToNvU32(pDpyRec->pConnectorEvo->displayId);
 +
-+    if (!nvkms_frl_caps_retention() ||
++    if ((nvkms_frl_recovery_timeout_ms() == 0) ||
 +        !pDpyRec->hdmi.lastGoodFrlCaps.valid ||
 +        pDpyRec->hdmi.sinkCaps.linkMaxFRLRate != HDMI_FRL_DATA_RATE_NONE) {
 +        return FALSE;
@@ -759,7 +730,7 @@ index 4e25710fc6..8acb14ed8b 100644
              }
          } else {
 diff --git a/src/nvidia-modeset/src/nvkms-hdmi.c b/src/nvidia-modeset/src/nvkms-hdmi.c
-index 51f3a28a06..c92c990c14 100644
+index 51f3a28a06..3500ded9b1 100644
 --- a/src/nvidia-modeset/src/nvkms-hdmi.c
 +++ b/src/nvidia-modeset/src/nvkms-hdmi.c
 @@ -2344,12 +2344,101 @@ NvBool nvHdmiFrlAssessLink(NVDpyEvoPtr pDpyEvo)
@@ -868,7 +839,7 @@ index 51f3a28a06..c92c990c14 100644
      return NVKMS_FRL_RATE_FORCE_NONE;
  }
  
-+/* Delay between attempts in the patient retry path (frl_train_timeout_ms). */
++/* Delay between attempts in the patient retry path (frl_recovery_timeout_ms). */
 +#define NVKMS_FRL_PATIENT_RETRY_USEC  250000
 +
 +/*
@@ -940,7 +911,7 @@ index 51f3a28a06..c92c990c14 100644
  void nvHdmiFrlSetConfig(NVDispEvoRec *pDispEvo, NvU32 head)
  {
      const NVDevEvoRec *pDevEvo = pDispEvo->pDevEvo;
-@@ -2969,18 +3127,82 @@ void nvHdmiFrlSetConfig(NVDispEvoRec *pDispEvo, NvU32 head)
+@@ -2969,18 +3127,73 @@ void nvHdmiFrlSetConfig(NVDispEvoRec *pDispEvo, NvU32 head)
  
      nvAssert(pHeadState->activeRmId != 0);
  
@@ -952,23 +923,20 @@ index 51f3a28a06..c92c990c14 100644
 -                                  pFrlConfig);
 -    } while (ret != NVHDMIPKT_SUCCESS && retries++ < MAX_RETRIES);
 +    /*
-+     * Some sinks (notably high-refresh FRL displays) take a couple of
-+     * seconds after retraining before their SCDC is ready to accept a new
-+     * FRL training request. The stock loop retries in a few milliseconds,
-+     * so every attempt fails. An optional per-attempt delay is applied
-+     * between attempts; 0 (the default) preserves the stock behavior.
++     * Some sinks (notably high-refresh FRL displays) take a few seconds
++     * after a wake before they can be trained, while the stock loop makes
++     * all its attempts within a few milliseconds, so every attempt fails.
++     *
++     * With frl_recovery_timeout_ms, a sink that has trained successfully
++     * before is retried every NVKMS_FRL_PATIENT_RETRY_USEC until it succeeds
++     * or the timeout, counted from the start of training, passes.  How long
++     * a sink needs varies, but retrying stops at the first success, so a
++     * generous timeout costs nothing when the sink is ready sooner and need
++     * not be tuned to the sink.  Any other sink keeps the stock attempts.
 +     */
-+    const NvU32 backoffUsec =
-+        (NvU32)nvkms_frl_train_backoff_ms() * (NvU32)1000;
-+
-+    /*
-+     * Alternatively (frl_train_timeout_ms), for a sink that has trained
-+     * before, keep retrying until it succeeds or the timeout passes, instead
-+     * of a fixed number of attempts: a generous timeout costs nothing when
-+     * the sink is ready sooner, so it need not be tuned to the sink.
-+     */
-+    const NvU64 trainTimeoutUsec = (NvU64)nvkms_frl_train_timeout_ms() * 1000;
-+    const NvBool patient = (trainTimeoutUsec != 0) &&
++    const NvU64 recoveryTimeoutUsec =
++        (NvU64)nvkms_frl_recovery_timeout_ms() * 1000;
++    const NvBool patient = (recoveryTimeoutUsec != 0) &&
 +                           HdmiHeadDpyTrainedBefore(pDispEvo, pHeadState);
 +    const NvU64 trainStartUsec = nvkms_get_usec();
 +
@@ -976,7 +944,7 @@ index 51f3a28a06..c92c990c14 100644
 +        NvU32 attempts;
 +
 +        ret = HdmiFrlTrainUntilTimeout(pDispEvo, head, trainStartUsec,
-+                                       trainTimeoutUsec, &attempts);
++                                       recoveryTimeoutUsec, &attempts);
 +        retries = attempts - 1;
 +
 +        if (ret == NVHDMIPKT_SUCCESS && attempts > 1) {
@@ -1001,11 +969,6 @@ index 51f3a28a06..c92c990c14 100644
 +                                      pHeadState->activeRmId,
 +                                      NV_FALSE /* bFakeLt */,
 +                                      pFrlConfig);
-+            if (ret != NVHDMIPKT_SUCCESS &&
-+                retries < MAX_RETRIES &&
-+                backoffUsec != 0) {
-+                nvkms_usleep(backoffUsec);
-+            }
 +        } while (ret != NVHDMIPKT_SUCCESS && retries++ < MAX_RETRIES);
 +    }
  
@@ -1013,18 +976,17 @@ index 51f3a28a06..c92c990c14 100644
          nvEvoLogDisp(pDispEvo, EVO_LOG_WARN,
                       "HDMI FRL link training failed.");
  
-+        if (trainTimeoutUsec != 0 && !patient) {
++        if (recoveryTimeoutUsec != 0 && !patient) {
 +            nvEvoLogDisp(pDispEvo, EVO_LOG_INFO,
-+                         "HDMI FRL: frl_train_timeout_ms not used: this "
-+                         "sink has not trained successfully before.");
++                         "HDMI FRL: not retrying for frl_recovery_timeout_ms: "
++                         "this sink has not trained successfully before.");
 +        }
 +
-+        if (backoffUsec == 0 && trainTimeoutUsec == 0) {
++        if (recoveryTimeoutUsec == 0) {
 +            nvEvoLogDisp(pDispEvo, EVO_LOG_WARN,
-+                         "Some sinks need a delay before FRL training "
-+                         "retries can succeed; try the "
-+                         "frl_train_backoff_ms or frl_train_timeout_ms "
-+                         "module parameter.");
++                         "Some sinks need several seconds after a wake before "
++                         "FRL training can succeed; try the "
++                         "frl_recovery_timeout_ms module parameter.");
 +        }
 +
          /*
