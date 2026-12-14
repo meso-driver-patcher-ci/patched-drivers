@@ -1,0 +1,52 @@
+# rtw89 Wi-Fi modules for linux-cachyos with the reg6_pwr_override option
+# (6 GHz power class override for the Steam Frame wireless adapter).
+# Build with KERNEL_VER (linux-cachyos pkgver-pkgrel) set and with
+# linux-cachyos-headers=$KERNEL_VER installed. Modules go to updates/, which
+# depmod searches before the kernel's own copies.
+
+_kernver=${KERNEL_VER:?set KERNEL_VER to the linux-cachyos version, e.g. 7.3.8-1}
+_kuname="${_kernver}-cachyos"
+_tag="v$(sed -E 's/^([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/; s/\.0$//' <<<"${_kernver%-*}")"
+
+pkgname=linux-cachyos-rtw89-frame
+pkgver="${_kernver%-*}"
+pkgrel="${_kernver##*-}.${PKG_REL:-1}"
+pkgdesc="rtw89 modules for linux-cachyos ${_kernver} with the reg6_pwr_override option"
+arch=('x86_64')
+url="https://github.com/Davenport-Physics/rtw89-steam-frame"
+license=('GPL-2.0-only')
+depends=("linux-cachyos=${_kernver}")
+makedepends=("linux-cachyos-headers=${_kernver}" 'clang' 'lld' 'llvm' 'git')
+options=('!strip' '!debug' '!lto')
+backup=('usr/lib/modprobe.d/rtw89-frame.conf')
+
+prepare() {
+  rm -rf linux src
+  local attempt
+  for attempt in 1 2 3; do
+    git clone -q --depth 1 --filter=blob:none --sparse --branch "$_tag" \
+        https://github.com/gregkh/linux linux \
+      && git -C linux sparse-checkout set --no-cone /drivers/net/wireless/realtek/rtw89/ \
+      && break
+    rm -rf linux
+    [[ $attempt == 3 ]] && return 1
+    sleep $((attempt * 10))
+  done
+  mkdir src
+  find linux/drivers/net/wireless/realtek/rtw89 -maxdepth 1 -type f -exec cp -t src {} +
+  cd src
+  patch -Np1 -i "$startdir/rtw89-reg6-pwr-override.patch"
+}
+
+build() {
+  make -C "/usr/lib/modules/${_kuname}/build" M="$srcdir/src" \
+    CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules
+}
+
+package() {
+  local moddir="$pkgdir/usr/lib/modules/${_kuname}/updates/rtw89"
+  install -dm755 "$moddir"
+  install -m644 "$srcdir"/src/*.ko "$moddir"
+  find "$pkgdir" -name '*.ko' -exec zstd --rm -q -19 -T0 {} +
+  install -Dm644 "$startdir/rtw89-frame.conf" "$pkgdir/usr/lib/modprobe.d/rtw89-frame.conf"
+}

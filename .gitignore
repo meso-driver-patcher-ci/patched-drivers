@@ -1,0 +1,8 @@
+__pycache__/
+*.pkg.tar.*
+pkgs/*/src/
+pkgs/*/pkg/
+pkgs/*/linux/
+pkgs/*/*.tar.xz
+pkgs/*/*.log
+PACKAGER_GPG_KEY*.asc

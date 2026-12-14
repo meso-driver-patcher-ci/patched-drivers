@@ -1,0 +1,55 @@
+# NVIDIA open kernel modules for linux-cachyos with the HDMI FRL wake fix
+# (NVIDIA/open-gpu-kernel-modules PR #1505) on top of CachyOS's own nvidia patches.
+# Build with KERNEL_VER (linux-cachyos pkgver-pkgrel) and NV_VER set, and with
+# linux-cachyos-headers=$KERNEL_VER installed.
+
+_kernver=${KERNEL_VER:?set KERNEL_VER to the linux-cachyos version, e.g. 7.3.8-1}
+_nv_ver=${NV_VER:?set NV_VER to the nvidia-utils version, e.g. 620.85.02}
+_kuname="${_kernver}-cachyos"
+_nv_src="NVIDIA-kernel-module-source-${_nv_ver}"
+
+pkgname=linux-cachyos-nvidia-open-frl
+pkgver="${_kernver%-*}.${_nv_ver}"
+pkgrel="${_kernver##*-}.${PKG_REL:-1}"
+pkgdesc="NVIDIA ${_nv_ver} open modules for linux-cachyos ${_kernver}, with the HDMI FRL wake retry patch"
+arch=('x86_64')
+url="https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1505"
+license=('MIT AND GPL-2.0-only')
+depends=("linux-cachyos=${_kernver}" "nvidia-utils=${_nv_ver}" 'libglvnd')
+makedepends=("linux-cachyos-headers=${_kernver}" 'clang' 'lld' 'llvm')
+provides=('NVIDIA-MODULE' "linux-cachyos-nvidia-open=${_kernver}")
+conflicts=('linux-cachyos-nvidia-open' 'linux-cachyos-nvidia' 'linux-cachyos-nvidia-580xx')
+options=('!strip' '!debug' '!lto')
+source=("https://download.nvidia.com/XFree86/NVIDIA-kernel-module-source/${_nv_src}.tar.xz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$_nv_src"
+  local p
+  for p in "$startdir"/cachyos-patches/*.patch; do
+    echo "Applying $(basename "$p")"
+    patch -Np1 -i "$p"
+  done
+  echo "Applying pr1505-frl-wake-fix.patch"
+  patch -Np1 -i "$startdir/pr1505-frl-wake-fix.patch"
+}
+
+build() {
+  cd "$_nv_src"
+  local kdir="/usr/lib/modules/${_kuname}/build"
+  CFLAGS= CXXFLAGS= LDFLAGS= make \
+    CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 \
+    KERNEL_UNAME="$_kuname" SYSSRC="$kdir" SYSOUT="$kdir" \
+    IGNORE_PREEMPT_RT_PRESENCE=1 IGNORE_CC_MISMATCH=yes \
+    -j"$(nproc)" modules
+}
+
+package() {
+  cd "$_nv_src"
+  local moddir="$pkgdir/usr/lib/modules/${_kuname}/extramodules"
+  install -dm755 "$moddir"
+  install -m644 kernel-open/*.ko "$moddir"
+  find "$pkgdir" -name '*.ko' -exec zstd --rm -q -19 -T0 {} +
+  install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+  install -Dm644 "$startdir/nvidia-frl-wake.conf" "$pkgdir/usr/lib/modprobe.d/nvidia-frl-wake.conf"
+}

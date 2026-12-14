@@ -1,0 +1,181 @@
+name: build
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "pkgs/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: publish-${{ github.repository }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REPO_NAME: patched-drivers
+  RELEASE_TAG: repo
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.detect.outputs.build }}
+      kernel_ver: ${{ steps.detect.outputs.kernel_ver }}
+      nv_ver: ${{ steps.detect.outputs.nv_ver }}
+      drivers: ${{ steps.detect.outputs.drivers }}
+      plan: ${{ steps.detect.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: detect
+        id: detect
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          args=()
+          [[ $FORCE == true ]] && args+=(--force)
+          python3 scripts/detect-versions.py "${args[@]}"
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: cachyos/cachyos:latest
+    env:
+      KERNEL_VER: ${{ needs.detect.outputs.kernel_ver }}
+      NV_VER: ${{ needs.detect.outputs.nv_ver }}
+      KUNAME: ${{ needs.detect.outputs.kernel_ver }}-cachyos
+      CI_DIR: /tmp/ci
+    steps:
+      # The runner may lack AVX-512: only generic x86_64 repos may supply binaries we run.
+      - name: check container repos
+        run: |
+          grep -E '^\[' /etc/pacman.conf
+          if grep -E '^\[[^]]*(v3|v4|znver)[^]]*\]' /etc/pacman.conf; then exit 1; fi
+
+      - name: install toolchain
+        run: |
+          pacman-key --init
+          pacman-key --populate
+          pacman -Syu --noconfirm --needed \
+            base-devel git clang lld llvm pahole libelf elfutils bc cpio perl python \
+            zstd xz xxhash openssl flex bison rsync github-cli
+          clang --version
+          ld.lld --version
+          pacman -Q clang lld llvm pahole binutils gcc make
+
+      - uses: actions/checkout@v5
+
+      - name: write plan
+        env:
+          PLAN: ${{ needs.detect.outputs.plan }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mkdir -p "$CI_DIR"
+          printf '%s' "$PLAN" > "$CI_DIR/plan.json"
+          python3 -m json.tool "$CI_DIR/plan.json"
+
+      - name: install linux-cachyos-headers
+        run: |
+          read -r url sha < <(python3 -c 'import json,sys; u=json.load(open(sys.argv[1]))["upstream"]; print(u["headers_url"], u["headers_sha256"])' "$CI_DIR/plan.json")
+          f="$CI_DIR/$(basename "$url")"
+          curl -fsSL --retry 3 -o "$f" "$url"
+          echo "$sha  $f" | sha256sum -c -
+          pacman -U --noconfirm -dd --arch x86_64_v4 "$f"
+          test -f "/usr/lib/modules/$KUNAME/build/Makefile"
+
+      - name: check clang version
+        run: |
+          kcfg=/usr/lib/modules/$KUNAME/build/.config
+          kclang=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' "$kcfg")
+          hclang=$(clang -dumpversion)
+          echo "kernel_clang=$kclang host_clang=$hclang"
+          grep -E '^CONFIG_(LTO_CLANG_THIN|MZEN4)=' "$kcfg" || true
+          [[ $(( kclang / 10000 )) == "${hclang%%.*}" ]]
+
+      - name: cachyos nvidia patches
+        id: patches
+        run: |
+          python3 scripts/find-cachyos-patches.py \
+            --kernel-ver "$KERNEL_VER" --nv-ver "$NV_VER" \
+            --out-dir pkgs/linux-cachyos-nvidia-open-frl/cachyos-patches \
+            --work-dir "$CI_DIR/git" > "$CI_DIR/patches.json"
+          cat "$CI_DIR/patches.json"
+          ls -l pkgs/linux-cachyos-nvidia-open-frl/cachyos-patches
+
+      - name: rebuild objtool and other AVX-512 host tools
+        env:
+          SRC_URL: ${{ steps.patches.outputs.kernel_source_url }}
+        run: |
+          WORK_DIR="$CI_DIR/kernel-src" bash scripts/rebuild-host-tools.sh "$KUNAME" "$SRC_URL"
+          rm -rf "$CI_DIR/kernel-src"
+
+      - name: build user and signing key
+        env:
+          PACKAGER_GPG_KEY: ${{ secrets.PACKAGER_GPG_KEY }}
+        run: |
+          [[ -n $PACKAGER_GPG_KEY ]]
+          useradd -m builder
+          install -d -o builder -g builder /home/builder/out /home/builder/work
+          printf '%s\n' "$PACKAGER_GPG_KEY" | runuser -u builder -- gpg --batch --import
+          fpr=$(runuser -u builder -- gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ { print $10; exit }')
+          [[ -n $fpr ]]
+          echo "GPGKEY=$fpr" >> "$GITHUB_ENV"
+          echo "fingerprint=$fpr"
+
+      - name: build packages
+        run: |
+          chmod -R a+rX "$CI_DIR/plan.json" "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash scripts/build-packages.sh \
+            "$CI_DIR/plan.json" "$GITHUB_WORKSPACE" /home/builder/out /home/builder/work
+
+      - name: publish
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TITLE: release-patched
+          RELEASE_NOTES: ""
+        run: runuser -u builder -- bash scripts/publish.sh /home/builder/out
+
+      - name: update state
+        if: github.ref == 'refs/heads/main'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          COMMIT_MESSAGE: update
+        run: bash scripts/commit-state.sh "$CI_DIR/plan.json" "$CI_DIR/patches.json"
+
+  report-failure:
+    needs: [detect, build]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: open or update issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRIVERS: ${{ needs.detect.outputs.drivers }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          KERNEL_VER: ${{ needs.detect.outputs.kernel_ver }}
+          NV_VER: ${{ needs.detect.outputs.nv_ver }}
+        run: bash scripts/report-failure.sh
