@@ -1,3 +1,27 @@
 {
-  "packages": {}
+  "packages": {
+    "linux-cachyos-nvidia-open-frl": {
+      "kernel": "7.3.8-1",
+      "nv_ver": "620.85.02",
+      "nvidia_utils": "620.85.02-1",
+      "source_hash": "a849f4982621d9d31abf8baff554e42e0930a5b9224d326f4550ead7a94453b0",
+      "pkg_rel": 1,
+      "linux_cachyos_commit": "a69c6f05e8319899f9efd09dc3adcfbb7f213355",
+      "kernel_patches_commit": "7e7057cfa334c88b408afd848dee55e10f67895f",
+      "patch_set_sha256": "fc5523999054da48058acfcd60d59727c029385dfc6e7aad295d81ece4b6731a"
+    },
+    "linux-cachyos-rtw89-frame": {
+      "kernel": "7.3.8-1",
+      "source_hash": "8810aa4dac9432780aadaa23507fd92924d2be67e62c5b6c774ecc97d4f90e00",
+      "pkg_rel": 1
+    }
+  },
+  "upstream": {
+    "kernel": "7.3.8-1",
+    "headers": "7.3.8-1",
+    "nvidia_open": "7.3.8-1",
+    "nv_ver": "620.85.02",
+    "nvidia_utils": "620.85.02-1",
+    "nvidia_utils_repo": "cachyos-znver4"
+  }
 }
