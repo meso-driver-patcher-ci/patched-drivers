@@ -110,6 +110,7 @@ def read_upstream():
 
     return {
         "kernel": kernel,
+        "kernel_builddate": int(first(kdb["linux-cachyos"], "BUILDDATE") or 0),
         "headers": first(headers, "VERSION"),
         "headers_filename": first(headers, "FILENAME"),
         "headers_sha256": first(headers, "SHA256SUM"),
@@ -191,6 +192,7 @@ def main():
             fh.write(f"build={'true' if result['build'] else 'false'}\n")
             fh.write(f"kernel_ver={up['kernel']}\n")
             fh.write(f"nv_ver={up['nv_ver']}\n")
+            fh.write(f"kernel_builddate={up['kernel_builddate']}\n")
             drivers = ", ".join(n for n, pk in result["packages"].items() if pk["build"])
             fh.write(f"drivers={drivers}\n")
             fh.write(f"plan={json.dumps(result, separators=(',', ':'))}\n")

@@ -38,6 +38,8 @@ jobs:
       build: ${{ steps.detect.outputs.build }}
       kernel_ver: ${{ steps.detect.outputs.kernel_ver }}
       nv_ver: ${{ steps.detect.outputs.nv_ver }}
+      kernel_builddate: ${{ steps.detect.outputs.kernel_builddate }}
+      pkgbuild_ready: ${{ steps.pkgbuild.outputs.ready }}
       drivers: ${{ steps.detect.outputs.drivers }}
       plan: ${{ steps.detect.outputs.plan }}
     steps:
@@ -52,9 +54,22 @@ jobs:
           [[ $FORCE == true ]] && args+=(--force)
           python3 scripts/detect-versions.py "${args[@]}"
 
+      # A repo-only pkgrel bump waits (green) for the matching PKGBUILD commit, up to 48h.
+      - name: wait for PKGBUILD commit
+        id: pkgbuild
+        if: steps.detect.outputs.build == 'true' && contains(steps.detect.outputs.drivers, 'linux-cachyos-nvidia-open-frl')
+        env:
+          KERNEL_VER: ${{ steps.detect.outputs.kernel_ver }}
+          NV_VER: ${{ steps.detect.outputs.nv_ver }}
+          KERNEL_BUILDDATE: ${{ steps.detect.outputs.kernel_builddate }}
+        run: |
+          python3 scripts/find-cachyos-patches.py --resolve-only \
+            --kernel-ver "$KERNEL_VER" --nv-ver "$NV_VER" --kernel-builddate "$KERNEL_BUILDDATE" \
+            --out-dir /tmp/unused --work-dir /tmp/git
+
   build:
     needs: detect
-    if: needs.detect.outputs.build == 'true'
+    if: needs.detect.outputs.build == 'true' && needs.detect.outputs.pkgbuild_ready != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     container:
@@ -62,6 +77,7 @@ jobs:
     env:
       KERNEL_VER: ${{ needs.detect.outputs.kernel_ver }}
       NV_VER: ${{ needs.detect.outputs.nv_ver }}
+      KERNEL_BUILDDATE: ${{ needs.detect.outputs.kernel_builddate }}
       KUNAME: ${{ needs.detect.outputs.kernel_ver }}-cachyos
       CI_DIR: /tmp/ci
     steps:
@@ -115,7 +131,7 @@ jobs:
         id: patches
         run: |
           python3 scripts/find-cachyos-patches.py \
-            --kernel-ver "$KERNEL_VER" --nv-ver "$NV_VER" \
+            --kernel-ver "$KERNEL_VER" --nv-ver "$NV_VER" --kernel-builddate "$KERNEL_BUILDDATE" \
             --out-dir pkgs/linux-cachyos-nvidia-open-frl/cachyos-patches \
             --work-dir "$CI_DIR/git" > "$CI_DIR/patches.json"
           cat "$CI_DIR/patches.json"
