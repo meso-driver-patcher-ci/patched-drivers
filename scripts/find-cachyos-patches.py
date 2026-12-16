@@ -6,6 +6,11 @@ the requested _major/_minor/pkgrel/_nv_ver, reads the misc/nvidia/*.patch
 entries it lists, and fetches them from cachyos/kernel-patches at the newest
 master commit not after that linux-cachyos commit. Writes the patches to
 --out-dir (replacing any *.patch there) and prints a JSON summary.
+
+CachyOS sometimes rebuilds with a higher pkgrel in the repo before (or
+without) a PKGBUILD commit. Then the newest commit with a lower pkgrel is
+used, but only once the repo build is FALLBACK_AFTER old; before that,
+--resolve-only reports ready=false so CI waits for the bump.
 """
 
 import argparse
@@ -15,12 +20,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 LINUX_CACHYOS = "https://github.com/CachyOS/linux-cachyos"
 KERNEL_PATCHES = "https://github.com/cachyos/kernel-patches"
 PKGBUILD_PATH = "linux-cachyos/PKGBUILD"
 MAX_COMMITS = 400
+FALLBACK_AFTER = 48 * 3600
 
 NV_PATCH_RE = re.compile(r"\$\{?_patchsource\}?/misc/nvidia/([A-Za-z0-9._+-]+\.patch)")
 VAR_RE = re.compile(r"^(_major|_minor|pkgrel|_nv_ver|_tagrel)=['\"]?([^'\"\s#]*)")
@@ -59,14 +66,22 @@ def nvidia_patches(text):
     return names
 
 
-def find_commit(repo, pkgver, pkgrel, nv_ver):
+def find_commit(repo, pkgver, pkgrel, nv_ver, allow_fallback):
+    fallback = None
     log = git("log", f"-{MAX_COMMITS}", "--format=%H %cI", "origin/HEAD", "--", PKGBUILD_PATH, cwd=repo)
     for line in log.splitlines():
         sha, date = line.split()
         text = git("show", f"{sha}:{PKGBUILD_PATH}", cwd=repo)
         v = pkgbuild_vars(text)
-        if f"{v.get('_major')}.{v.get('_minor')}" == pkgver and v.get("pkgrel") == pkgrel and v.get("_nv_ver") == nv_ver:
+        if f"{v.get('_major')}.{v.get('_minor')}" != pkgver or v.get("_nv_ver") != nv_ver:
+            continue
+        if v.get("pkgrel") == pkgrel:
             return sha, date, v, text
+        if fallback is None and v.get("pkgrel", "").isdigit() and pkgrel.isdigit() and int(v["pkgrel"]) < int(pkgrel):
+            fallback = sha, date, v, text
+    if fallback and allow_fallback:
+        print(f"warning=pkgrel_fallback wanted={pkgrel} using={fallback[2]['pkgrel']} commit={fallback[0]}", file=sys.stderr)
+        return fallback
     return None
 
 
@@ -76,6 +91,8 @@ def main():
     ap.add_argument("--nv-ver", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--work-dir", required=True, help="where the git clones are kept")
+    ap.add_argument("--kernel-builddate", type=int, default=0, help="repo BUILDDATE of linux-cachyos (epoch)")
+    ap.add_argument("--resolve-only", action="store_true", help="only report whether a PKGBUILD commit is usable yet")
     args = ap.parse_args()
 
     pkgver, pkgrel = args.kernel_ver.rsplit("-", 1)
@@ -83,7 +100,15 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
 
     lc = clone(LINUX_CACHYOS, work / "linux-cachyos")
-    hit = find_commit(lc, pkgver, pkgrel, args.nv_ver)
+    age = time.time() - args.kernel_builddate if args.kernel_builddate else 0
+    hit = find_commit(lc, pkgver, pkgrel, args.nv_ver, age >= FALLBACK_AFTER)
+    if args.resolve_only:
+        ready = "true" if hit else "false"
+        print(f"ready={ready} commit={hit[0] if hit else ''} kernel_build_age_h={age / 3600:.1f}")
+        if gh_out := os.environ.get("GITHUB_OUTPUT"):
+            with open(gh_out, "a") as fh:
+                fh.write(f"ready={ready}\n")
+        return
     if not hit:
         raise SystemExit(
             f"error=no_matching_pkgbuild_commit repo={LINUX_CACHYOS} path={PKGBUILD_PATH} "
