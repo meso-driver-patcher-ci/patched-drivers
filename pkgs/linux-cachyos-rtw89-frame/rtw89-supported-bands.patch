@@ -1,0 +1,360 @@
+Backport of upstream a6f038c9753d and 6c0f828b904d (first released after v7.4).
+Without them the driver idles on 2.4 GHz channel 1 even where that band is
+disabled, and mac80211 warns "!sband" for each frame received there.
+
+diff -up a/chan.c b/chan.c
+--- a/chan.c	2026-12-25 00:55:58.383728279 -0600
++++ b/chan.c	2026-12-25 00:55:58.394425610 -0600
+@@ -293,15 +293,20 @@ void rtw89_config_roc_chandef(struct rtw
+ 	}
+ }
+ 
+-static void rtw89_config_default_chandef(struct rtw89_dev *rtwdev)
++static int rtw89_config_default_chandef(struct rtw89_dev *rtwdev)
+ {
+-	struct cfg80211_chan_def chandef = {0};
++	struct cfg80211_chan_def chandef = {};
++	int ret;
++
++	ret = rtw89_get_default_chandef(rtwdev, &chandef);
++	if (ret)
++		return ret;
+ 
+-	rtw89_get_default_chandef(&chandef);
+ 	__rtw89_config_entity_chandef(rtwdev, RTW89_CHANCTX_0, &chandef);
++	return 0;
+ }
+ 
+-void rtw89_entity_init(struct rtw89_dev *rtwdev)
++int rtw89_entity_init(struct rtw89_dev *rtwdev)
+ {
+ 	struct rtw89_hal *hal = &rtwdev->hal;
+ 	struct rtw89_entity_mgnt *mgnt = &hal->entity_mgnt;
+@@ -321,7 +326,7 @@ void rtw89_entity_init(struct rtw89_dev
+ 
+ 	hal->entity_force_hw = RTW89_PHY_NUM;
+ 
+-	rtw89_config_default_chandef(rtwdev);
++	return rtw89_config_default_chandef(rtwdev);
+ }
+ 
+ static bool rtw89_vif_is_active_role(struct rtw89_vif *rtwvif)
+diff -up a/chan.h b/chan.h
+--- a/chan.h	2026-12-25 00:55:58.383764089 -0600
++++ b/chan.h	2026-12-25 00:55:58.395561978 -0600
+@@ -171,7 +171,7 @@ void rtw89_config_entity_chandef(struct
+ void rtw89_config_roc_chandef(struct rtw89_dev *rtwdev,
+ 			      struct rtw89_vif_link *rtwvif_link,
+ 			      const struct cfg80211_chan_def *chandef);
+-void rtw89_entity_init(struct rtw89_dev *rtwdev);
++int rtw89_entity_init(struct rtw89_dev *rtwdev);
+ enum rtw89_entity_mode rtw89_entity_recalc(struct rtw89_dev *rtwdev);
+ bool rtw89_entity_check_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
+ void rtw89_entity_force_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
+diff -up a/core.c b/core.c
+--- a/core.c	2026-12-25 00:55:58.383968539 -0600
++++ b/core.c	2026-12-25 00:55:58.398962342 -0600
+@@ -393,10 +393,30 @@ static void rtw89_traffic_stats_accu(str
+ 	}
+ }
+ 
+-void rtw89_get_default_chandef(struct cfg80211_chan_def *chandef)
++static struct ieee80211_channel *rtw89_core_get_default_channel(struct rtw89_dev *rtwdev)
+ {
+-	cfg80211_chandef_create(chandef, &rtw89_channels_2ghz[0],
+-				NL80211_CHAN_NO_HT);
++	if (test_bit(NL80211_BAND_2GHZ, rtwdev->supported_bands))
++		return &rtw89_channels_2ghz[0];
++	if (test_bit(NL80211_BAND_5GHZ, rtwdev->supported_bands))
++		return &rtw89_channels_5ghz[0];
++	if (test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands))
++		return &rtw89_channels_6ghz[0];
++
++	return NULL;
++}
++
++int rtw89_get_default_chandef(struct rtw89_dev *rtwdev, struct cfg80211_chan_def *chandef)
++{
++	struct ieee80211_channel *dflt;
++
++	dflt = rtw89_core_get_default_channel(rtwdev);
++	if (unlikely(!dflt)) {
++		rtw89_err(rtwdev, "no valid default channel\n");
++		return -EINVAL;
++	}
++
++	cfg80211_chandef_create(chandef, dflt, NL80211_CHAN_NO_HT);
++	return 0;
+ }
+ 
+ void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
+@@ -2576,7 +2596,7 @@ static void rtw89_core_cancel_6ghz_probe
+ 	if (rx_status->band != NL80211_BAND_6GHZ)
+ 		return;
+ 
+-	if (unlikely(!(rtwdev->chip->support_bands & BIT(NL80211_BAND_6GHZ)))) {
++	if (unlikely(!test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands))) {
+ 		rtw89_debug(rtwdev, RTW89_DBG_UNEXP, "invalid rx on unsupported 6 GHz\n");
+ 		return;
+ 	}
+@@ -6403,13 +6423,9 @@ static int rtw89_core_set_supported_band
+ {
+ 	struct ieee80211_hw *hw = rtwdev->hw;
+ 	struct ieee80211_supported_band *sband;
+-	u8 support_bands = rtwdev->chip->support_bands;
+ 	int ret;
+ 
+-	if (test_bit(RTW89_QUIRK_DISABLE_2GHZ, rtwdev->quirks))
+-		support_bands &= ~BIT(NL80211_BAND_2GHZ);
+-
+-	if (support_bands & BIT(NL80211_BAND_2GHZ)) {
++	if (test_bit(NL80211_BAND_2GHZ, rtwdev->supported_bands)) {
+ 		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_2ghz);
+ 		if (!sband)
+ 			return -ENOMEM;
+@@ -6420,7 +6436,7 @@ static int rtw89_core_set_supported_band
+ 		hw->wiphy->bands[NL80211_BAND_2GHZ] = sband;
+ 	}
+ 
+-	if (support_bands & BIT(NL80211_BAND_5GHZ)) {
++	if (test_bit(NL80211_BAND_5GHZ, rtwdev->supported_bands)) {
+ 		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_5ghz);
+ 		if (!sband)
+ 			return -ENOMEM;
+@@ -6432,7 +6448,7 @@ static int rtw89_core_set_supported_band
+ 		hw->wiphy->bands[NL80211_BAND_5GHZ] = sband;
+ 	}
+ 
+-	if (support_bands & BIT(NL80211_BAND_6GHZ)) {
++	if (test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands)) {
+ 		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_6ghz);
+ 		if (!sband)
+ 			return -ENOMEM;
+@@ -6946,26 +6962,39 @@ void rtw89_sta_unset_link(struct rtw89_s
+ 	list_del(&link->dlink_schd);
+ }
+ 
++static void rtw89_core_init_supported_bands(struct rtw89_dev *rtwdev)
++{
++	const struct rtw89_chip_info *chip = rtwdev->chip;
++	enum nl80211_band band;
++
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		if (!(chip->support_bands & BIT(band)))
++			continue;
++
++		set_bit(band, rtwdev->supported_bands);
++	}
++
++	if (test_bit(RTW89_QUIRK_DISABLE_2GHZ, rtwdev->quirks))
++		clear_bit(NL80211_BAND_2GHZ, rtwdev->supported_bands);
++}
++
+ int rtw89_core_init(struct rtw89_dev *rtwdev)
+ {
+ 	const struct rtw89_mac_gen_def *mac = rtwdev->chip->mac_def;
+ 	struct rtw89_btc *btc = &rtwdev->btc;
+ 	u8 band;
++	int ret;
+ 
+ 	rtwdev->io = rtw89_fw_cmd_ofld_alloc_and_get_io_ops(rtwdev);
+ 
+-	bitmap_or(rtwdev->quirks, rtwdev->quirks, &rtwdev->chip->default_quirks,
+-		  NUM_OF_RTW89_QUIRKS);
++	rtw89_core_init_supported_bands(rtwdev);
+ 
+ 	INIT_LIST_HEAD(&rtwdev->ba_list);
+ 	INIT_LIST_HEAD(&rtwdev->forbid_ba_list);
+ 	INIT_LIST_HEAD(&rtwdev->rtwvifs_list);
+ 	INIT_LIST_HEAD(&rtwdev->early_h2c_list);
+-	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
+-		if (!(rtwdev->chip->support_bands & BIT(band)))
+-			continue;
++	for_each_set_bit(band, rtwdev->supported_bands, NUM_NL80211_BANDS)
+ 		INIT_LIST_HEAD(&rtwdev->scan_info.pkt_list[band]);
+-	}
+ 	INIT_LIST_HEAD(&rtwdev->scan_info.chan_list);
+ 	INIT_LIST_HEAD(&rtwdev->tx_waits);
+ 	INIT_WORK(&rtwdev->ba_work, rtw89_core_ba_work);
+@@ -7029,8 +7058,11 @@ int rtw89_core_init(struct rtw89_dev *rt
+ 
+ 	schedule_work(&rtwdev->load_firmware_work);
+ 
++	ret = rtw89_entity_init(rtwdev);
++	if (ret)
++		return ret;
++
+ 	rtw89_ser_init(rtwdev);
+-	rtw89_entity_init(rtwdev);
+ 	rtw89_sar_init(rtwdev);
+ 	rtw89_phy_ant_gain_init(rtwdev);
+ 
+@@ -7695,6 +7727,7 @@ struct rtw89_dev *rtw89_alloc_ieee80211_
+ 	rtwdev->fw.fw_format = fw_format;
+ 	rtwdev->support_mlo = support_mlo;
+ 
++	bitmap_copy(rtwdev->quirks, &chip->default_quirks, NUM_OF_RTW89_QUIRKS);
+ 	bitmap_or(rtwdev->quirks, rtwdev->quirks, dev_id_quirks,
+ 		  NUM_OF_RTW89_QUIRKS);
+ 
+diff -up a/core.h b/core.h
+--- a/core.h	2026-12-25 00:55:58.384081839 -0600
++++ b/core.h	2026-12-25 00:55:58.399096880 -0600
+@@ -7611,6 +7611,7 @@ struct rtw89_dev {
+ 
+ 	struct rtw89_ser ser;
+ 
++	DECLARE_BITMAP(supported_bands, NUM_NL80211_BANDS);
+ 	DECLARE_BITMAP(hw_port, RTW89_PORT_NUM);
+ 	DECLARE_BITMAP(mac_id_map, RTW89_MAX_MAC_ID_NUM);
+ 	DECLARE_BITMAP(flags, NUM_OF_RTW89_FLAGS);
+@@ -9324,7 +9325,7 @@ void rtw89_chip_rfk_channel(struct rtw89
+ 			    struct rtw89_vif_link *rtwvif_link);
+ const struct rtw89_6ghz_span *
+ rtw89_get_6ghz_span(struct rtw89_dev *rtwdev, u32 center_freq);
+-void rtw89_get_default_chandef(struct cfg80211_chan_def *chandef);
++int rtw89_get_default_chandef(struct rtw89_dev *rtwdev, struct cfg80211_chan_def *chandef);
+ void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
+ 			      struct rtw89_chan *chan);
+ int rtw89_set_channel(struct rtw89_dev *rtwdev);
+diff -up a/debug.c b/debug.c
+--- a/debug.c	2026-12-25 00:55:58.384175158 -0600
++++ b/debug.c	2026-12-25 00:55:58.401193758 -0600
+@@ -4743,12 +4743,9 @@ static ssize_t rtw89_debug_priv_stations
+ 		       (int)sizeof(rtwdev->pkt_offload),
+ 		       rtwdev->pkt_offload);
+ 
+-	for (idx = NL80211_BAND_2GHZ; idx < NUM_NL80211_BANDS; idx++) {
+-		if (!(rtwdev->chip->support_bands & BIT(idx)))
+-			continue;
++	for_each_set_bit(idx, rtwdev->supported_bands, NUM_NL80211_BANDS)
+ 		p += rtw89_dump_pkt_offload(p, end - p, &rtwdev->scan_info.pkt_list[idx],
+ 					    "\t\t[SCAN %u]: ", idx);
+-	}
+ 
+ 	rtw89_debugfs_iter_data_setup(&iter_data, p, end - p);
+ 	ieee80211_iterate_active_interfaces_atomic(rtwdev->hw,
+diff -up a/fw.c b/fw.c
+--- a/fw.c	2026-12-25 00:55:58.384357038 -0600
++++ b/fw.c	2026-12-25 00:57:08.432890027 -0600
+@@ -1258,7 +1258,6 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
+ 				       const union rtw89_fw_element_arg arg)
+ {
+ 	struct rtw89_fw_elm_info *elm_info = &rtwdev->fw.elm_info;
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+ 	struct rtw89_hal *hal = &rtwdev->hal;
+ 	u16 aid = le16_to_cpu(elm->aid);
+ 	u32 needed_bitmap = 0;
+@@ -1270,11 +1269,11 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
+ 	if (aid && aid != hal->aid)
+ 		return 1;
+ 
+-	if (chip->support_bands & BIT(NL80211_BAND_6GHZ))
++	if (test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands))
+ 		needed_bitmap |= RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_6GHZ;
+-	if (chip->support_bands & BIT(NL80211_BAND_5GHZ))
++	if (test_bit(NL80211_BAND_5GHZ, rtwdev->supported_bands))
+ 		needed_bitmap |= RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_5GHZ;
+-	if (chip->support_bands & BIT(NL80211_BAND_2GHZ))
++	if (test_bit(NL80211_BAND_2GHZ, rtwdev->supported_bands))
+ 		needed_bitmap |= RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ;
+ 
+ 	bitmap = le32_to_cpu(elm->u.txpwr_trk.bitmap);
+@@ -9347,10 +9346,7 @@ static void rtw89_hw_scan_release_pkt_li
+ 	struct rtw89_pktofld_info *info, *tmp;
+ 	u8 idx, wildcard_pkt_id;
+ 
+-	for (idx = NL80211_BAND_2GHZ; idx < NUM_NL80211_BANDS; idx++) {
+-		if (!(rtwdev->chip->support_bands & BIT(idx)))
+-			continue;
+-
++	for_each_set_bit(idx, rtwdev->supported_bands, NUM_NL80211_BANDS) {
+ 		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
+ 		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
+ 			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);
+@@ -9414,10 +9410,7 @@ static int rtw89_append_probe_req_ie(str
+ 	int ret = 0;
+ 	u8 band;
+ 
+-	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
+-		if (!(rtwdev->chip->support_bands & BIT(band)))
+-			continue;
+-
++	for_each_set_bit(band, rtwdev->supported_bands, NUM_NL80211_BANDS) {
+ 		new = skb_copy(skb, GFP_KERNEL);
+ 		if (!new) {
+ 			ret = -ENOMEM;
+@@ -9466,10 +9459,7 @@ int rtw89_hw_scan_append_wildcard_probe_
+ 	int ret;
+ 	u8 id;
+ 
+-	for (band = NL80211_BAND_2GHZ; band < NUM_NL80211_BANDS; band++) {
+-		if (!(rtwdev->chip->support_bands & BIT(band)))
+-			continue;
+-
++	for_each_set_bit(band, rtwdev->supported_bands, NUM_NL80211_BANDS) {
+ 		if (wowlan) {
+ 			nd_config = rtw_wow->nd_config;
+ 
+@@ -12481,17 +12471,15 @@ void rtw89_fw_load_tx_shape_lmt_ru(struc
+ static bool rtw89_fw_has_da_txpwr_table(struct rtw89_dev *rtwdev,
+ 					const struct rtw89_rfe_parms *parms)
+ {
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+-
+-	if (chip->support_bands & BIT(NL80211_BAND_2GHZ) &&
++	if (test_bit(NL80211_BAND_2GHZ, rtwdev->supported_bands) &&
+ 	    !(parms->rule_da_2ghz.lmt && parms->rule_da_2ghz.lmt_ru))
+ 		return false;
+ 
+-	if (chip->support_bands & BIT(NL80211_BAND_5GHZ) &&
++	if (test_bit(NL80211_BAND_5GHZ, rtwdev->supported_bands) &&
+ 	    !(parms->rule_da_5ghz.lmt && parms->rule_da_5ghz.lmt_ru))
+ 		return false;
+ 
+-	if (chip->support_bands & BIT(NL80211_BAND_6GHZ) &&
++	if (test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands) &&
+ 	    !(parms->rule_da_6ghz.lmt && parms->rule_da_6ghz.lmt_ru))
+ 		return false;
+ 
+diff -up a/mac.c b/mac.c
+--- a/mac.c	2026-12-25 00:55:58.384731997 -0600
++++ b/mac.c	2026-12-25 00:55:58.414320865 -0600
+@@ -5313,8 +5313,7 @@ rtw89_mac_c2h_scanofld_rsp(struct rtw89_
+ 	actual_period = le32_get_bits(c2h->w2, RTW89_C2H_SCANOFLD_W2_PERIOD);
+ 	mac_idx = le32_get_bits(c2h->w5, RTW89_C2H_SCANOFLD_W5_MAC_IDX);
+ 
+-
+-	if (!(rtwdev->chip->support_bands & BIT(NL80211_BAND_6GHZ)))
++	if (!test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands))
+ 		band = chan > 14 ? RTW89_BAND_5G : RTW89_BAND_2G;
+ 
+ 	if (rtwdev->chip->chip_gen == RTW89_CHIP_BE) {
+diff -up a/regd.c b/regd.c
+--- a/regd.c	2026-12-25 00:55:58.385193317 -0600
++++ b/regd.c	2026-12-25 00:55:58.503471596 -0600
+@@ -588,8 +588,7 @@ bottom:
+ 
+ static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
+ {
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+-	bool chip_support_6ghz = chip->support_bands & BIT(NL80211_BAND_6GHZ);
++	bool chip_support_6ghz = test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands);
+ 	bool skip_acpi_dsm = rtwdev->hci.type == RTW89_HCI_TYPE_USB;
+ 	bool regd_allow_6ghz = chip_support_6ghz;
+ 	struct ieee80211_supported_band *sband;
+diff -up a/wow.c b/wow.c
+--- a/wow.c	2026-12-25 00:55:58.388668140 -0600
++++ b/wow.c	2026-12-25 00:55:58.501872099 -0600
+@@ -1467,10 +1467,7 @@ static void rtw89_fw_release_pno_pkt_lis
+ 	struct rtw89_pktofld_info *info, *tmp;
+ 	u8 idx, wildcard_pkt_id;
+ 
+-	for (idx = NL80211_BAND_2GHZ; idx < NUM_NL80211_BANDS; idx++) {
+-		if (!(rtwdev->chip->support_bands & BIT(idx)))
+-			continue;
+-
++	for_each_set_bit(idx, rtwdev->supported_bands, NUM_NL80211_BANDS) {
+ 		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
+ 		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
+ 			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);

@@ -1,5 +1,6 @@
 # rtw89 Wi-Fi modules for linux-cachyos with the reg6_pwr_override option
 # (6 GHz power class override for the Steam Frame wireless adapter).
+# Also backports the upstream fix for "!sband" warnings on that adapter.
 # Build with KERNEL_VER (linux-cachyos pkgver-pkgrel) set and with
 # linux-cachyos-headers=$KERNEL_VER installed. Modules go to updates/, which
 # depmod searches before the kernel's own copies.
@@ -35,6 +36,9 @@ prepare() {
   mkdir src
   find linux/drivers/net/wireless/realtek/rtw89 -maxdepth 1 -type f -exec cp -t src {} +
   cd src
+  # Kernels that already contain the upstream fix do not need the backport.
+  grep -q rtw89_core_init_supported_bands core.c \
+    || patch -Np1 -i "$startdir/rtw89-supported-bands.patch"
   patch -Np1 -i "$startdir/rtw89-reg6-pwr-override.patch"
 }
 
