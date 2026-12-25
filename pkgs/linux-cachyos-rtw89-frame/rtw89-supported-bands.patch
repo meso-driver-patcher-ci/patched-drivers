@@ -3,8 +3,8 @@ Without them the driver idles on 2.4 GHz channel 1 even where that band is
 disabled, and mac80211 warns "!sband" for each frame received there.
 
 diff -up a/chan.c b/chan.c
---- a/chan.c	2026-12-25 00:55:58.383728279 -0600
-+++ b/chan.c	2026-12-25 00:55:58.394425610 -0600
+--- a/chan.c	2026-12-25 01:22:36.177774379 -0600
++++ b/chan.c	2026-12-25 01:22:36.191333780 -0600
 @@ -293,15 +293,20 @@ void rtw89_config_roc_chandef(struct rtw
  	}
  }
@@ -40,8 +40,8 @@ diff -up a/chan.c b/chan.c
  
  static bool rtw89_vif_is_active_role(struct rtw89_vif *rtwvif)
 diff -up a/chan.h b/chan.h
---- a/chan.h	2026-12-25 00:55:58.383764089 -0600
-+++ b/chan.h	2026-12-25 00:55:58.395561978 -0600
+--- a/chan.h	2026-12-25 01:22:36.177812859 -0600
++++ b/chan.h	2026-12-25 01:22:36.191451210 -0600
 @@ -171,7 +171,7 @@ void rtw89_config_entity_chandef(struct
  void rtw89_config_roc_chandef(struct rtw89_dev *rtwdev,
  			      struct rtw89_vif_link *rtwvif_link,
@@ -52,9 +52,9 @@ diff -up a/chan.h b/chan.h
  bool rtw89_entity_check_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
  void rtw89_entity_force_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
 diff -up a/core.c b/core.c
---- a/core.c	2026-12-25 00:55:58.383968539 -0600
-+++ b/core.c	2026-12-25 00:55:58.398962342 -0600
-@@ -393,10 +393,30 @@ static void rtw89_traffic_stats_accu(str
+--- a/core.c	2026-12-25 01:22:36.178019839 -0600
++++ b/core.c	2026-12-25 01:22:36.191704249 -0600
+@@ -401,10 +401,30 @@ static void rtw89_traffic_stats_accu(str
  	}
  }
  
@@ -88,7 +88,7 @@ diff -up a/core.c b/core.c
  }
  
  void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
-@@ -2576,7 +2596,7 @@ static void rtw89_core_cancel_6ghz_probe
+@@ -2584,7 +2604,7 @@ static void rtw89_core_cancel_6ghz_probe
  	if (rx_status->band != NL80211_BAND_6GHZ)
  		return;
  
@@ -97,7 +97,7 @@ diff -up a/core.c b/core.c
  		rtw89_debug(rtwdev, RTW89_DBG_UNEXP, "invalid rx on unsupported 6 GHz\n");
  		return;
  	}
-@@ -6403,13 +6423,9 @@ static int rtw89_core_set_supported_band
+@@ -6415,13 +6435,9 @@ static int rtw89_core_set_supported_band
  {
  	struct ieee80211_hw *hw = rtwdev->hw;
  	struct ieee80211_supported_band *sband;
@@ -112,7 +112,7 @@ diff -up a/core.c b/core.c
  		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_2ghz);
  		if (!sband)
  			return -ENOMEM;
-@@ -6420,7 +6436,7 @@ static int rtw89_core_set_supported_band
+@@ -6432,7 +6448,7 @@ static int rtw89_core_set_supported_band
  		hw->wiphy->bands[NL80211_BAND_2GHZ] = sband;
  	}
  
@@ -121,7 +121,7 @@ diff -up a/core.c b/core.c
  		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_5ghz);
  		if (!sband)
  			return -ENOMEM;
-@@ -6432,7 +6448,7 @@ static int rtw89_core_set_supported_band
+@@ -6444,7 +6460,7 @@ static int rtw89_core_set_supported_band
  		hw->wiphy->bands[NL80211_BAND_5GHZ] = sband;
  	}
  
@@ -130,7 +130,7 @@ diff -up a/core.c b/core.c
  		sband = rtw89_core_sband_dup(rtwdev, &rtw89_sband_6ghz);
  		if (!sband)
  			return -ENOMEM;
-@@ -6946,26 +6962,39 @@ void rtw89_sta_unset_link(struct rtw89_s
+@@ -6958,26 +6974,39 @@ void rtw89_sta_unset_link(struct rtw89_s
  	list_del(&link->dlink_schd);
  }
  
@@ -175,8 +175,8 @@ diff -up a/core.c b/core.c
 -	}
  	INIT_LIST_HEAD(&rtwdev->scan_info.chan_list);
  	INIT_LIST_HEAD(&rtwdev->tx_waits);
- 	INIT_WORK(&rtwdev->ba_work, rtw89_core_ba_work);
-@@ -7029,8 +7058,11 @@ int rtw89_core_init(struct rtw89_dev *rt
+ 	INIT_LIST_HEAD(&rtwdev->fw.dup_data_list);
+@@ -7042,8 +7071,11 @@ int rtw89_core_init(struct rtw89_dev *rt
  
  	schedule_work(&rtwdev->load_firmware_work);
  
@@ -189,7 +189,7 @@ diff -up a/core.c b/core.c
  	rtw89_sar_init(rtwdev);
  	rtw89_phy_ant_gain_init(rtwdev);
  
-@@ -7695,6 +7727,7 @@ struct rtw89_dev *rtw89_alloc_ieee80211_
+@@ -7710,6 +7742,7 @@ struct rtw89_dev *rtw89_alloc_ieee80211_
  	rtwdev->fw.fw_format = fw_format;
  	rtwdev->support_mlo = support_mlo;
  
@@ -198,9 +198,9 @@ diff -up a/core.c b/core.c
  		  NUM_OF_RTW89_QUIRKS);
  
 diff -up a/core.h b/core.h
---- a/core.h	2026-12-25 00:55:58.384081839 -0600
-+++ b/core.h	2026-12-25 00:55:58.399096880 -0600
-@@ -7611,6 +7611,7 @@ struct rtw89_dev {
+--- a/core.h	2026-12-25 01:22:36.178117028 -0600
++++ b/core.h	2026-12-25 01:22:36.192159148 -0600
+@@ -7734,6 +7734,7 @@ struct rtw89_dev {
  
  	struct rtw89_ser ser;
  
@@ -208,7 +208,7 @@ diff -up a/core.h b/core.h
  	DECLARE_BITMAP(hw_port, RTW89_PORT_NUM);
  	DECLARE_BITMAP(mac_id_map, RTW89_MAX_MAC_ID_NUM);
  	DECLARE_BITMAP(flags, NUM_OF_RTW89_FLAGS);
-@@ -9324,7 +9325,7 @@ void rtw89_chip_rfk_channel(struct rtw89
+@@ -9511,7 +9512,7 @@ void rtw89_chip_rfk_channel(struct rtw89
  			    struct rtw89_vif_link *rtwvif_link);
  const struct rtw89_6ghz_span *
  rtw89_get_6ghz_span(struct rtw89_dev *rtwdev, u32 center_freq);
@@ -218,9 +218,9 @@ diff -up a/core.h b/core.h
  			      struct rtw89_chan *chan);
  int rtw89_set_channel(struct rtw89_dev *rtwdev);
 diff -up a/debug.c b/debug.c
---- a/debug.c	2026-12-25 00:55:58.384175158 -0600
-+++ b/debug.c	2026-12-25 00:55:58.401193758 -0600
-@@ -4743,12 +4743,9 @@ static ssize_t rtw89_debug_priv_stations
+--- a/debug.c	2026-12-25 01:22:36.178212988 -0600
++++ b/debug.c	2026-12-25 01:22:36.188919937 -0600
+@@ -4744,12 +4744,9 @@ static ssize_t rtw89_debug_priv_stations
  		       (int)sizeof(rtwdev->pkt_offload),
  		       rtwdev->pkt_offload);
  
@@ -235,17 +235,17 @@ diff -up a/debug.c b/debug.c
  	rtw89_debugfs_iter_data_setup(&iter_data, p, end - p);
  	ieee80211_iterate_active_interfaces_atomic(rtwdev->hw,
 diff -up a/fw.c b/fw.c
---- a/fw.c	2026-12-25 00:55:58.384357038 -0600
-+++ b/fw.c	2026-12-25 00:57:08.432890027 -0600
-@@ -1258,7 +1258,6 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
+--- a/fw.c	2026-12-25 01:22:36.178344988 -0600
++++ b/fw.c	2026-12-25 01:22:36.189361856 -0600
+@@ -1326,7 +1326,6 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
  				       const union rtw89_fw_element_arg arg)
  {
  	struct rtw89_fw_elm_info *elm_info = &rtwdev->fw.elm_info;
 -	const struct rtw89_chip_info *chip = rtwdev->chip;
+ 	const struct rtw89_fw_element_hdr *elm_dup;
  	struct rtw89_hal *hal = &rtwdev->hal;
  	u16 aid = le16_to_cpu(elm->aid);
- 	u32 needed_bitmap = 0;
-@@ -1270,11 +1269,11 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
+@@ -1339,11 +1338,11 @@ int rtw89_build_txpwr_trk_tbl_from_elm(s
  	if (aid && aid != hal->aid)
  		return 1;
  
@@ -260,7 +260,7 @@ diff -up a/fw.c b/fw.c
  		needed_bitmap |= RTW89_DEFAULT_NEEDED_FW_TXPWR_TRK_2GHZ;
  
  	bitmap = le32_to_cpu(elm->u.txpwr_trk.bitmap);
-@@ -9347,10 +9346,7 @@ static void rtw89_hw_scan_release_pkt_li
+@@ -9878,10 +9877,7 @@ static void rtw89_hw_scan_release_pkt_li
  	struct rtw89_pktofld_info *info, *tmp;
  	u8 idx, wildcard_pkt_id;
  
@@ -272,7 +272,7 @@ diff -up a/fw.c b/fw.c
  		wildcard_pkt_id = scan_info->wildcard_pkt_id[idx];
  		if (wildcard_pkt_id != RTW89_SCANOFLD_PKT_NONE)
  			rtw89_fw_h2c_del_pkt_offload(rtwdev, wildcard_pkt_id);
-@@ -9414,10 +9410,7 @@ static int rtw89_append_probe_req_ie(str
+@@ -9945,10 +9941,7 @@ static int rtw89_append_probe_req_ie(str
  	int ret = 0;
  	u8 band;
  
@@ -284,7 +284,7 @@ diff -up a/fw.c b/fw.c
  		new = skb_copy(skb, GFP_KERNEL);
  		if (!new) {
  			ret = -ENOMEM;
-@@ -9466,10 +9459,7 @@ int rtw89_hw_scan_append_wildcard_probe_
+@@ -9997,10 +9990,7 @@ int rtw89_hw_scan_append_wildcard_probe_
  	int ret;
  	u8 id;
  
@@ -296,7 +296,7 @@ diff -up a/fw.c b/fw.c
  		if (wowlan) {
  			nd_config = rtw_wow->nd_config;
  
-@@ -12481,17 +12471,15 @@ void rtw89_fw_load_tx_shape_lmt_ru(struc
+@@ -13007,17 +12997,15 @@ void rtw89_fw_load_tx_shape_lmt_ru(struc
  static bool rtw89_fw_has_da_txpwr_table(struct rtw89_dev *rtwdev,
  					const struct rtw89_rfe_parms *parms)
  {
@@ -318,9 +318,9 @@ diff -up a/fw.c b/fw.c
  		return false;
  
 diff -up a/mac.c b/mac.c
---- a/mac.c	2026-12-25 00:55:58.384731997 -0600
-+++ b/mac.c	2026-12-25 00:55:58.414320865 -0600
-@@ -5313,8 +5313,7 @@ rtw89_mac_c2h_scanofld_rsp(struct rtw89_
+--- a/mac.c	2026-12-25 01:22:36.178627217 -0600
++++ b/mac.c	2026-12-25 01:22:36.189809045 -0600
+@@ -5319,8 +5319,7 @@ rtw89_mac_c2h_scanofld_rsp(struct rtw89_
  	actual_period = le32_get_bits(c2h->w2, RTW89_C2H_SCANOFLD_W2_PERIOD);
  	mac_idx = le32_get_bits(c2h->w5, RTW89_C2H_SCANOFLD_W5_MAC_IDX);
  
@@ -331,9 +331,9 @@ diff -up a/mac.c b/mac.c
  
  	if (rtwdev->chip->chip_gen == RTW89_CHIP_BE) {
 diff -up a/regd.c b/regd.c
---- a/regd.c	2026-12-25 00:55:58.385193317 -0600
-+++ b/regd.c	2026-12-25 00:55:58.503471596 -0600
-@@ -588,8 +588,7 @@ bottom:
+--- a/regd.c	2026-12-25 01:22:36.179421415 -0600
++++ b/regd.c	2026-12-25 01:22:36.190001904 -0600
+@@ -585,8 +585,7 @@ bottom:
  
  static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
  {
@@ -344,9 +344,9 @@ diff -up a/regd.c b/regd.c
  	bool regd_allow_6ghz = chip_support_6ghz;
  	struct ieee80211_supported_band *sband;
 diff -up a/wow.c b/wow.c
---- a/wow.c	2026-12-25 00:55:58.388668140 -0600
-+++ b/wow.c	2026-12-25 00:55:58.501872099 -0600
-@@ -1467,10 +1467,7 @@ static void rtw89_fw_release_pno_pkt_lis
+--- a/wow.c	2026-12-25 01:22:36.182571116 -0600
++++ b/wow.c	2026-12-25 01:22:36.190082114 -0600
+@@ -1470,10 +1470,7 @@ static void rtw89_fw_release_pno_pkt_lis
  	struct rtw89_pktofld_info *info, *tmp;
  	u8 idx, wildcard_pkt_id;
  
